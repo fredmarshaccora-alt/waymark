@@ -36,6 +36,13 @@ with common.phone(scale=2) as (ctx, page):
     page.evaluate("waymark.map.jumpTo({ center: [-3.0163, 54.5270], zoom: 13.6 })")
     page.wait_for_timeout(1500)
     snap(page)
+    page.click("[aria-label='Map layers']")
+    for name in ("ways", "digs", "ground"):
+        page.click(f"[data-layer={name}]")
+    page.click("#card .x")
+    page.evaluate("waymark.map.jumpTo({ center: [0.0680, 52.1330], zoom: 15.2 })")
+    page.wait_for_timeout(5000)
+    snap(page)
 w, h = shots[0].size
 sheet = Image.new("RGB", (w * len(shots) + 40 * (len(shots) - 1), h), "#fff")
 for i, s in enumerate(shots):
