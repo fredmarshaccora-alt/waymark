@@ -47,7 +47,8 @@ export const setState = (k, v) => run('state', 'readwrite', s => {
 
 const SAVED = 'waymark-tiles-saved';
 const SEEN = 'waymark-tiles-seen';
-const SEEN_MAX = 1500;
+const EXTRA = 'waymark-layers-seen'; // the extra layers, kept apart so they cannot push the walking map out
+const ROOM = { [SEEN]: 1500, [EXTRA]: 400 };
 const DEM = 'https://tiles.mapterhorn.com/{k}.webp';
 const TILEJSON = 'https://tiles.openfreemap.org/planet';
 
@@ -64,13 +65,24 @@ async function mapTileUrl(key) {
 const nameOf = (kind, key) => `/tile/${kind}/${key}`;
 
 let writes = 0;
-async function remember(name, res) {
-  const c = await caches.open(SEEN);
+async function remember(shelf, name, res) {
+  const c = await caches.open(shelf);
   await c.put(name, res);
-  if (++writes % 100 === 0) {
-    const keys = await c.keys();
-    await Promise.all(keys.slice(0, Math.max(0, keys.length - SEEN_MAX)).map(k => c.delete(k)));
+  if (writes++ % 50 === 0) {
+    for (const s of [SEEN, EXTRA]) {
+      const box = await caches.open(s);
+      const keys = await box.keys();
+      await Promise.all(keys.slice(0, Math.max(0, keys.length - ROOM[s])).map(k => box.delete(k)));
+    }
   }
+}
+// A piece of an extra layer: from the phone if it is there, otherwise asked for and kept.
+export async function kept(name, ask) {
+  const have = await caches.match(name);
+  if (have) return have;
+  const res = await ask();
+  remember(EXTRA, name, res.clone()).catch(e => console.warn('Could not keep a piece of a layer', e));
+  return res;
 }
 
 // kind is 'map' (roads, paths, woods, names) or 'dem' (heights).
@@ -85,7 +97,7 @@ export async function tile(kind, key, signal) {
     e.status = res.status;
     throw e;
   }
-  remember(name, res.clone()).catch(e => console.warn('Could not keep a map tile', e));
+  remember(SEEN, name, res.clone()).catch(e => console.warn('Could not keep a map tile', e));
   return res;
 }
 

@@ -1,4 +1,5 @@
 import * as geo from './geo.js';
+import * as layers from './layers.js';
 import * as store from './store.js';
 import { outdoorStyle } from './style.js';
 
@@ -27,6 +28,7 @@ const ICON = {
   aim: icon('<circle cx="12" cy="12" r="7"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4"/>'),
   north: icon('<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4"/>'),
   heading: icon('<path d="M12 3l7 17-7-4-7 4z" fill="currentColor"/>'),
+  layers: icon('<path d="M12 3l9 5-9 5-9-5zM3 12.5l9 5 9-5M3 17l9 5 9-5"/>'),
   warn: icon('<path d="M12 4L2.5 20h19zM12 10v5M12 17.6v.1"/>'),
 };
 const safe = s => String(s ?? '').replace(/[<>&"]/g, c => `&#${c.charCodeAt(0)};`);
@@ -50,6 +52,7 @@ maplibregl.addProtocol('wm-dem', async (p, ctl) => {
   return { data: await (await dem.manager.fetchTile(z, x, y, ctl)).data.arrayBuffer() };
 });
 maplibregl.addProtocol('wm-map', async (p, ctl) => ({ data: await (await store.tile('map', p.url.slice(9), ctl.signal)).arrayBuffer() }));
+maplibregl.addProtocol('wm-ground', async (p, ctl) => ({ data: await layers.groundTile(p.url.slice(12), ctl.signal) }));
 maplibregl.addProtocol(dem.contourProtocolId, dem.contourProtocolV4);
 
 const contourUrl = dem.contourProtocolUrl({
@@ -72,6 +75,7 @@ setTimeout(() => document.querySelector('.maplibregl-ctrl-attrib')?.classList.re
 const empty = { type: 'FeatureCollection', features: [] };
 const lineOf = pts => (pts.length < 2 ? empty : { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: pts.map(p => [p.lon, p.lat]) } });
 const loaded = new Promise(ok => map.on('load', ok)).then(() => {
+  layers.addLayers(map, toast);
   const arrow = document.createElement('canvas');
   arrow.width = arrow.height = 48;
   const c = arrow.getContext('2d');
@@ -643,8 +647,12 @@ function closeCard() {
 }
 $('card').addEventListener('click', e => {
   if (e.target.closest('.x')) closeCard();
+  const s = e.target.closest('[data-layer]');
+  if (s) layers.flip(s.dataset.layer);
 });
 const shut = `<button class="x" aria-label="Close">${ICON.close}</button>`;
+$('layers').innerHTML = ICON.layers;
+$('layers').onclick = () => card(`<div class="row"><h2 class="grow">Map layers</h2>${shut}</div>${layers.switches()}`);
 // "07 5 Moorfield Road" is stop 7, at number 5.
 function stopName(w) {
   const m = /^(\d{1,3})\s+(.+)$/.exec(w.name);
@@ -661,7 +669,11 @@ map.on('click', async e => {
   const near = [[e.point.x - 14, e.point.y - 14], [e.point.x + 14, e.point.y + 14]];
   const hit = map.getLayer('stops') && map.queryRenderedFeatures(near, { layers: ['stops'] })[0];
   if (hit) { showStop(hit.properties.i); return; }
-  if (!$('card').hidden) { closeCard(); return; }
+  const finds = layers.under(e.point);
+  if (!$('card').hidden) {
+    closeCard();
+    if (!finds.length) return;
+  }
   const p = { lon: e.lngLat.lng, lat: e.lngLat.lat };
   const onMe = pos && geo.dist(p, pos) < Math.max(15, 20 * 40075016 * Math.cos(p.lat * Math.PI / 180) / 512 / 2 ** map.getZoom());
   const at = onMe ? pos : p;
@@ -670,8 +682,9 @@ map.on('click', async e => {
   if (tap !== taps || !$('card').hidden) return; // something newer is on show
   const facts = [h == null ? '' : `${Math.round(h)} m high`, onMe ? `you are here, give or take ${Math.round(pos.acc)} m` : pos ? `${km(geo.dist(pos, p))} ${geo.compass(geo.bearing(pos, p))} of you` : ''];
   if (!onMe) scrub.setLngLat([p.lon, p.lat]).addTo(map);
-  card(`<div class="row"><span class="grow ref">${ref}</span>${shut}</div><p class="facts">${facts.filter(Boolean).join(' · ')}</p>`);
+  card(`<div class="row"><span class="grow ref">${ref}</span>${shut}</div><p class="facts">${facts.filter(Boolean).join(' · ')}</p>${finds.map(found).join('')}`);
 });
+const found = f => `<p class="found"><b>${safe(f.title)}</b><span class="facts">${safe(f.facts.join(' · '))}</span>${f.link ? `<a href="${safe(f.link)}" target="_blank" rel="noopener">Read the record</a>` : ''}</p>`;
 
 // ---- Library -------------------------------------------------------------
 function shape(item) {

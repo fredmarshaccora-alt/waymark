@@ -46,6 +46,16 @@ p { margin: 0; }
 #card, #toast { position: fixed; left: 12px; right: 12px; top: calc(12px + var(--safe-t)); max-width: 520px; margin: 0 auto; background: var(--paper); border-radius: 14px; box-shadow: 0 1px 10px rgba(0,0,0,.25); padding: 12px var(--pad); }
 #card .body { max-height: 18vh; overflow: auto; white-space: pre-line; margin-top: 4px; }
 #card .ref { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.found { margin-top: 10px; }
+.found b, .found .facts, .switch b, .switch .facts { display: block; }
+.found a { display: inline-block; padding: 10px 0; color: var(--route); }
+.switch { display: flex; align-items: center; gap: 14px; width: 100%; padding: 8px 0; text-align: left; }
+.switch .grow { flex: 1; min-width: 0; }
+.switch b { font-weight: 600; }
+.switch i { flex: none; width: 48px; height: 28px; border: 2px solid var(--soft); border-radius: 14px; }
+.switch i::before { content: ""; display: block; width: 16px; height: 16px; margin: 4px; border-radius: 50%; background: var(--soft); }
+.switch[aria-checked=true] i { background: var(--go); border-color: var(--go); }
+.switch[aria-checked=true] i::before { margin-left: 24px; background: #fff; }
 #toast { z-index: 6; background: var(--ink); color: #fff; }
 
 #library { position: fixed; inset: 0; z-index: 5; background: var(--paper); display: flex; flex-direction: column; padding: calc(12px + var(--safe-t)) var(--pad) calc(12px + var(--safe-b)); }
