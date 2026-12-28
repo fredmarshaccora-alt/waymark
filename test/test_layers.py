@@ -1,12 +1,15 @@
 """The three extra layers: switching them, what a tap says, no signal, and a server that fails."""
+import io
 import json
 import re
 
 import pytest
 from common import Hold, go, phone, sheet
+from PIL import Image, ImageChops
 
 DIGS = re.compile(r"https://services-eu1\.arcgis\.com/.*")
 GROUND = re.compile(r"https://environment\.data\.gov\.uk/.*")
+WALES = (52.3, -3.6)  # outside the laser scan
 HARSTON = (52.1330, 0.0680)  # fields west of the village, with paths and traced shapes
 OPEN = {"access-control-allow-origin": "*"}
 RECORD = "https://www.heritagegateway.org.uk/Gateway/Results_Single.aspx?uid=MCB1&resourceID=1000"
@@ -106,6 +109,44 @@ def test_everything_seen_still_shows_with_no_signal():
         drawn(page, "way")
         assert page.is_hidden("#toast")
         assert "did not load" not in note(page, "digs") + note(page, "ground")
+
+
+def scan(grey):
+    """A picture as the ground server would send it: one flat grey where it has nothing, or rough ground."""
+    im = Image.effect_noise((1024, 1024), 60) if grey == "rough" else Image.new("L", (1024, 1024), grey)
+    out = io.BytesIO()
+    im.save(out, "JPEG", optimize=True)
+    return out.getvalue()
+
+
+def picture(page):
+    """The map alone, once two looks a second apart are the same."""
+    last = None
+    for _ in range(20):
+        page.wait_for_function("waymark.map.loaded() && waymark.map.areTilesLoaded()", timeout=30000)
+        now = Image.open(io.BytesIO(page.screenshot(clip={"x": 0, "y": 60, "width": 300, "height": 560}))).convert("RGB")
+        if now == last:
+            return now
+        last = now
+        page.wait_for_timeout(1000)
+    raise AssertionError("the map never settled")
+
+
+@pytest.mark.parametrize(("sent", "shows"), [("the real server", False), (0, False), (249, False), ("rough", True)])
+def test_bare_ground_changes_the_map_only_where_there_is_a_scan(sent, shows):
+    with phone() as (ctx, page):
+        if sent != "the real server":
+            body = scan(sent)
+            ctx.route(GROUND, lambda r: r.fulfill(status=200, headers=OPEN, content_type="image/jpeg", body=body))
+        look(page, at=WALES, zoom=12)
+        before = picture(page)
+        switch(page, "ground")
+        page.click("#card .x")
+        after = picture(page)
+        assert kept(page, "ground") == ["waymark-layers-seen"], "the server was asked"
+        most = max(high for _, high in ImageChops.difference(before, after).getextrema())
+        assert (most > 40) if shows else (most <= 2)
+        assert page.problems == []
 
 
 def test_a_tap_names_the_path():

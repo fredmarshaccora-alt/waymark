@@ -115,7 +115,6 @@ async function loadWays() {
 
 // ---- Bare ground: pictures from the Environment Agency's laser scan ------
 const WORLD = 20037508.342789244;
-const CLEAR = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 async function askGround(key, signal) {
   const [z, x, y] = key.split('/').map(Number);
   const size = 2 * WORLD / 2 ** z;
@@ -133,7 +132,7 @@ export async function groundTile(key, signal) {
     const data = await res.arrayBuffer();
     came('ground', key);
     // Outside the scan the server sends one flat colour, black in Wales. Real ground is never under 10 KB.
-    return data.byteLength < 10000 ? await (await fetch(CLEAR)).arrayBuffer() : data;
+    return data.byteLength < 10000 ? new ArrayBuffer(0) : data; // the map draws nothing for an empty picture
   } catch (e) {
     if (!signal.aborted) missed('ground', key, e);
     throw e;
