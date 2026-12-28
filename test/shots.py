@@ -44,3 +44,4 @@ for i, s in enumerate(shots):
 out = pathlib.Path(__file__).parent.parent / "wiki" / "screens.png"
 sheet.save(out, optimize=True)
 print(out, sheet.size, page.problems)
+common.close()

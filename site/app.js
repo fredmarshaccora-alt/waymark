@@ -19,7 +19,7 @@ let pos = null; // latest position
 let follow = 'off'; // off | north | heading
 let heading = null; // compass, degrees from north
 let watch = null;
-let saving = null; // { id, part } while a map is being saved
+let saving = null; // { id, part, stop } while a map is being saved
 
 const icon = (d, extra = '') => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" ${extra}>${d}</svg>`;
 const ICON = {
@@ -55,7 +55,7 @@ maplibregl.addProtocol(dem.contourProtocolId, dem.contourProtocolV4);
 const contourUrl = dem.contourProtocolUrl({
   thresholds: { 11: [20, 100], 12: [10, 50], 14: [5, 25] }, elevationKey: 'ele', levelKey: 'level', contourLayer: 'contours', overzoom: 1,
 });
-const lastView = JSON.parse(localStorage.getItem('view') || 'null');
+const lastView = JSON.parse(localStorage.getItem('waymark-view') || 'null');
 const map = new maplibregl.Map({
   container: 'map', style: outdoorStyle(contourUrl, new URL('./', location.href).href),
   center: lastView?.c || [0.1565, 52.0928], zoom: lastView?.z ?? 14, maxZoom: 19, maxPitch: 0,
@@ -64,13 +64,13 @@ const map = new maplibregl.Map({
 map.addControl(new maplibregl.ScaleControl({ maxWidth: 110 }), 'bottom-left');
 map.on('moveend', () => {
   const c = map.getCenter();
-  localStorage.setItem('view', JSON.stringify({ c: [c.lng, c.lat], z: map.getZoom() }));
+  localStorage.setItem('waymark-view', JSON.stringify({ c: [c.lng, c.lat], z: map.getZoom() }));
 });
 
 setTimeout(() => document.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show'), 5000);
 
 const empty = { type: 'FeatureCollection', features: [] };
-const lineOf = pts => ({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: pts.map(p => [p.lon, p.lat]) } });
+const lineOf = pts => (pts.length < 2 ? empty : { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: pts.map(p => [p.lon, p.lat]) } });
 const loaded = new Promise(ok => map.on('load', ok)).then(() => {
   const arrow = document.createElement('canvas');
   arrow.width = arrow.height = 48;
@@ -141,7 +141,7 @@ let noFix = ''; // why there is no position just now
 const lost = () => noFix || (pos ? '' : 'Looking for your position…');
 function sayLost(why, ms) {
   noFix = why;
-  if (going) render(); // the walking panel shows it
+  if (going) redraw(); // the walking panel shows it
   else toast(why, ms);
 }
 function startWatch() {
@@ -167,9 +167,9 @@ function onFix(g) {
   if (first) me.addTo(map);
   setData('near', ring(pos, pos.acc));
   aim();
-  if (follow !== 'off') centre(first ? 800 : 500);
+  if (follow !== 'off') centre(first ? 800 : 500, first);
   if (going) step();
-  else if (route && first) render();
+  else if (route && first) redraw();
 }
 function ring(p, r) {
   const k = 111320;
@@ -185,18 +185,19 @@ function aim() {
   dot.classList.toggle('nohead', h == null);
   if (h != null) me.setRotation(h);
 }
-function centre(ms) {
+// near: come in close first. After that the zoom is the walker's own.
+function centre(ms, near = false) {
   if (!pos || follow === 'off' || !$('pocket').hidden) return;
   const h = heading ?? pos.course;
   map.easeTo({
-    center: [pos.lon, pos.lat], zoom: Math.max(map.getZoom(), 15), duration: ms,
+    center: [pos.lon, pos.lat], duration: ms, ...(near && { zoom: Math.max(map.getZoom(), 15) }),
     bearing: follow === 'heading' && h != null ? h : 0, padding: { top: $('card').hidden ? 0 : $('card').offsetHeight + 12, bottom: footSize(), left: 0, right: 0 },
-  }, { mine: true });
+  });
 }
 let turned = 0;
 function onCompass(e) {
   let h = null;
-  if (Number.isFinite(e.webkitCompassHeading)) h = e.webkitCompassHeading;
+  if (e.webkitCompassHeading >= 0) h = e.webkitCompassHeading; // below nought means it does not know
   else if (e.absolute && e.alpha != null) h = 360 - e.alpha;
   if (h == null) return;
   heading = (h + (screen.orientation?.angle || 0)) % 360;
@@ -227,8 +228,9 @@ function setFollow(mode) {
 $('me').onclick = () => {
   startWatch();
   startCompass();
+  const fresh = follow === 'off';
   setFollow(follow === 'north' ? 'heading' : 'north');
-  centre(600);
+  centre(600, fresh);
 };
 map.on('dragstart', () => setFollow('off'));
 
@@ -276,12 +278,13 @@ function start() {
   startWatch();
   startCompass();
   going = { id: route?.id ?? null, began: Date.now(), pts: [], dist: 0, moving: 0, s: null, off: null, joined: false, strayed: 0, away: false, seen: [], up: 0 };
+  disarm();
   setFollow('north');
   closeCard();
   keepAwake();
   if (pos) step();
   render();
-  centre(600);
+  centre(600, true);
   keep();
 }
 const keep = () => store.setState('going', going).catch(failed('Could not keep the recording.'));
@@ -290,7 +293,7 @@ let kept = 0;
 function step() {
   record();
   if (route) progress();
-  render();
+  redraw();
   if (Date.now() - kept > 10000) { kept = Date.now(); keep(); }
 }
 
@@ -303,10 +306,10 @@ function record() {
     if (d < Math.max(5, pos.acc / 3)) return;
     const dt = (p.t - last.t) / 1000;
     going.dist += d;
-    if (dt < 90) going.moving += dt;
+    if (dt > 0 && dt < 90) going.moving += dt;
   }
   going.pts.push(p);
-  setData('track', going.pts.length > 1 ? lineOf(going.pts) : empty);
+  setData('track', lineOf(going.pts));
   const walk = going;
   ground(p).then(h => { p.ele = h; walk.up = geo.climb(walk.pts.map(q => q.ele)).up; });
 }
@@ -320,8 +323,7 @@ function progress() {
   if (!going.joined) return;
   if (at.off <= OFF_ROUTE) {
     going.s = at.s;
-    setData('done', lineOf([...line.pts.filter((_, i) => line.s[i] < at.s), at.at]));
-    setData('route', lineOf([at.at, ...line.pts.filter((_, i) => line.s[i] > at.s), line.pts.at(-1)]));
+    drawLine();
   }
   // Two fixes in a row, both further out than the GPS could be wrong by.
   going.strayed = at.off > Math.max(OFF_ROUTE, pos.acc * 1.5) ? going.strayed + 1 : 0;
@@ -346,20 +348,23 @@ function progress() {
 
 async function finish() {
   const g = going;
+  let track = null;
+  if (g.pts.length > 1 && g.dist > 30) {
+    const day = new Date(g.began).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+    track = { id: `t${g.began}`, kind: 'track', name: `${route ? route.name : 'Walk'}, ${day}`, made: g.began, moving: g.moving, pts: g.pts, wpts: [] };
+    await store.putRoute(track); // before the recording is let go
+  }
   going = null;
   lock?.release();
   lock = null;
   $('pocket').hidden = true;
   await store.setState('going', null);
   setData('track', empty);
-  if (g.pts.length > 1 && g.dist > 30) {
-    const day = new Date(g.began).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
-    const track = { id: `t${g.began}`, kind: 'track', name: `${route ? route.name : 'Walk'}, ${day}`, made: g.began, moving: g.moving, pts: g.pts, wpts: [] };
-    await store.putRoute(track);
+  if (track) {
     await refresh();
     show(track.id);
   } else {
-    await show(route?.id);
+    show(route?.id);
     toast('Too short to keep, so nothing was saved.');
   }
 }
@@ -369,12 +374,14 @@ document.addEventListener('visibilitychange', () => {
   keepAwake();
   if (going) startWatch(); // back from the settings, perhaps
 });
+addEventListener('pagehide', () => { if (going) keep(); });
 
 // ---- Routes --------------------------------------------------------------
 async function refresh() { items = await store.listRoutes(); }
 
-async function show(id, move = true) {
+function show(id, move = true) {
   more = false;
+  disarm();
   closeCard();
   $('toast').hidden = true;
   const item = items.find(i => i.id === id);
@@ -383,17 +390,39 @@ async function show(id, move = true) {
   draw();
   render();
   if (move) fit(route.line.box);
-  if (route.pts.some(p => p.ele == null)) {
-    const shown = route;
-    for (const p of shown.pts) p.ele ??= await ground(p);
-    if (shown.pts.every(p => p.ele != null)) await store.putRoute(items.find(i => i.id === id));
-    if (route === shown) { route.line = geo.measure(route); render(); }
+  fillHeights(route).catch(failed('Could not keep the heights.'));
+}
+// Heights for a route that came without them, fetched while you carry on. Moving
+// to another route stops it; the next look at this one picks up where it left off.
+async function fillHeights(shown) {
+  const gaps = shown.pts.filter(p => p.ele == null);
+  if (!gaps.length) return;
+  for (const p of gaps) {
+    p.ele = await ground(p);
+    if (route !== shown) return;
   }
+  route.line = geo.measure(route);
+  redraw();
+  if (gaps.some(p => p.ele == null)) return;
+  await store.amendRoute(shown.id, { pts: shown.pts });
+  await refresh();
 }
 function draw() {
-  setData('done', empty);
-  setData('route', route?.line ? lineOf(route.pts) : empty);
+  drawLine();
   drawStops();
+}
+// The part already walked is drawn faintly, the part to come boldly.
+function drawLine() {
+  const line = route?.line;
+  const s = line ? going?.s : null;
+  if (s == null) {
+    setData('done', empty);
+    setData('route', lineOf(line ? line.pts : []));
+    return;
+  }
+  const here = geo.pointAt(line, s);
+  setData('done', lineOf([...line.pts.filter((_, i) => line.s[i] < s), here]));
+  setData('route', lineOf([here, ...line.pts.filter((_, i) => line.s[i] > s)]));
 }
 function drawStops() {
   setData('stops', {
@@ -422,18 +451,24 @@ $('file').onchange = async e => {
 async function saveMap(item) {
   if (saving) return;
   if (!navigator.onLine) { toast('You need a signal to save the map.'); return; }
-  saving = { id: item.id, part: 0 };
+  const mine = { id: item.id, part: 0, stop: new AbortController() };
+  saving = mine;
   render();
-  const keys = store.tilesForRoute(item.pts);
   try {
-    const { left } = await store.saveTiles(keys, part => { saving.part = part; label(); });
-    const saved = { ...items.find(i => i.id === item.id), map: left ? 'part' : 'all' };
-    await store.putRoute(saved);
-    await refresh();
-    if (route?.id === item.id) route.map = saved.map;
+    const { left, failed: missed, saved } = await store.saveTiles(store.tilesForRoute(item.pts), part => { mine.part = part; label(); }, mine.stop.signal);
+    if (mine.stop.signal.aborted) return; // the route has been deleted
+    if (!left || saved) {
+      const map = left ? 'part' : 'all';
+      await store.amendRoute(item.id, { map });
+      await refresh();
+      if (route?.id === item.id) route.map = map;
+    }
+    if (missed && !saved) toast('Could not save the map. The map server did not answer, so try again in a minute.', 9000);
+    else if (missed) toast('Some of the map did not arrive. Tap “Save rest of map” to try again.', 9000);
+    else if (left) toast('That is as much as the map provider allows in one go. Tap “Save rest of map” for more.', 9000);
   } catch (e) { failed('Could not save the map.')(e); }
-  saving = null;
-  render();
+  if (saving === mine) saving = null;
+  redraw();
 }
 function label() {
   const b = document.querySelector('[data-do=save]');
@@ -456,17 +491,20 @@ async function share(item) {
 }
 
 async function remove(item) {
+  if (saving?.id === item.id) { saving.stop.abort(); saving = null; }
   await store.dropRoute(item.id);
   await refresh();
-  if (item.map) await store.dropTiles(store.tilesForRoute(item.pts), items.filter(i => i.map).map(i => store.tilesForRoute(i.pts)));
   show(null);
+  const needed = items.filter(i => i.map || i.id === saving?.id);
+  await store.dropTiles(store.tilesForRoute(item.pts), needed.map(i => store.tilesForRoute(i.pts)));
 }
 
 // ---- Bottom sheet --------------------------------------------------------
-let held = false; // a finger is on the profile, or a button is waiting for its second tap
+let sliding = false; // a finger is on the height graph
+const redraw = () => { if (!sliding) render(); }; // for news that arrives by itself, which can wait for the finger
 function render() {
   if (!$('pocket').hidden) { drawPocket(); return; }
-  if (held) return;
+  if (sliding) { sliding = false; scrub.remove(); }
   const s = $('sheet');
   if (going) s.innerHTML = walking();
   else if (route) s.innerHTML = summary();
@@ -480,7 +518,7 @@ function summary() {
   const r = route;
   const map1 = saving?.id === r.id ? `<button class="btn" data-do="save" disabled>Saving ${Math.floor(saving.part * 100)}%</button>`
     : r.map === 'all' || r.kind === 'track' ? ''
-      : `<button class="btn" data-do="save">Save ${r.map ? 'rest of map' : 'map'}</button>`;
+      : `<button class="btn" data-do="save" ${saving ? 'disabled' : ''}>Save ${r.map ? 'rest of map' : 'map'}</button>`;
   const { length, up } = r.line;
   const facts = [km(length), `${Math.round(up)} m climb`, r.kind === 'track' ? `${clock(r.moving)} walking` : `about ${clock(geo.walkSeconds(length, up))}`];
   if (pos && geo.dist(pos, r.pts[0]) > 100) facts.push(`starts ${km(geo.dist(pos, r.pts[0]))} ${geo.compass(geo.bearing(pos, r.pts[0]))}`);
@@ -488,7 +526,7 @@ function summary() {
   return `<div class="row"><h1 class="grow">${safe(r.name)}</h1><button class="x" data-do="close" aria-label="Close">${ICON.close}</button></div>
     <p class="facts">${facts.join(' · ')}</p>${profile()}
     <div class="row acts"><button class="btn ${r.kind === 'track' ? '' : 'main'}" data-do="start">Start</button>${map1}<button class="btn" data-do="more" aria-expanded="${more}">More</button></div>
-    ${more ? '<div class="row"><button class="btn" data-do="share">Share</button><button class="btn" data-do="remove">Delete</button></div>' : ''}`;
+    ${more ? `<div class="row"><button class="btn" data-do="share">Share</button><button class="btn" data-do="remove">${armed === 'remove' ? 'Tap again to delete' : 'Delete'}</button></div>` : ''}`;
 }
 
 function leftToGo() {
@@ -514,13 +552,13 @@ function walking() {
     else if (!g.joined && g.to) top = `<div class="off">${ICON.warn}<span>Route is ${km(g.to.m)} ${g.to.way}</span></div>`;
     else if (g.away) top = `<div class="off">${ICON.warn}<span>Off route. Path is ${km(g.off)} ${g.to.way}</span></div>`;
     const i = nextStop();
-    if (i >= 0) next = `<button class="next" data-stop="${i}">Next: <b>${safe(stopName(route.line.stops[i]).join(' · '))}</b>, ${km(route.line.stops[i].s - (g.s ?? 0))}</button>`;
+    if (i >= 0) next = `<button class="next" data-stop="${i}">Next: <b>${safe(stopName(route.line.stops[i]).join(' · '))}</b>, ${km(Math.max(0, route.line.stops[i].s - (g.s ?? 0)))}</button>`;
   } else {
     if (lost()) top = `<div class="off">${lost()}</div>`;
     nums = num(km(g.dist), 'walked') + num(`${Math.round(g.up)} m`, 'climb') + num(clock((Date.now() - g.began) / 1000), 'time');
   }
   return `${top}<div class="nums">${nums}</div>${next}
-    <div class="row acts"><button class="btn" data-do="pocket">Lock for pocket</button><button class="btn" data-do="finish">Finish</button></div>`;
+    <div class="row acts"><button class="btn" data-do="pocket">Lock for pocket</button><button class="btn" data-do="finish">${armed === 'finish' ? 'Tap again' : 'Finish'}</button></div>`;
 }
 const nextStop = () => route.line.stops
   .map((w, i) => ({ i, s: w.s })).filter(w => !going.seen.includes(w.i) && w.s >= (going.s ?? 0) - 10)
@@ -546,7 +584,7 @@ scrubEl.className = 'scrub';
 const scrub = new maplibregl.Marker({ element: scrubEl });
 function bindProfile() {
   const svg = document.querySelector('.profile');
-  if (!svg) { scrub.remove(); return; }
+  if (!svg) return;
   const text = document.querySelector('.scale span');
   const was = text.textContent;
   const move = e => {
@@ -556,29 +594,37 @@ function bindProfile() {
     scrub.setLngLat([p.lon, p.lat]).addTo(map);
     text.textContent = `${Math.round(geo.heightAt(route.line, s))} m high at ${km(s)}`;
   };
-  svg.onpointerdown = e => { held = true; svg.setPointerCapture(e.pointerId); move(e); };
+  svg.onpointerdown = e => { sliding = true; svg.setPointerCapture(e.pointerId); move(e); };
   svg.onpointermove = e => { if (e.buttons) move(e); };
-  svg.onpointerup = svg.onpointercancel = () => { held = false; scrub.remove(); text.textContent = was; };
+  svg.onpointerup = svg.onpointercancel = () => { sliding = false; scrub.remove(); text.textContent = was; };
 }
 
 // Finish and Delete need a second tap, so a stray thumb cannot end a walk.
-function twice(b, words, fn) {
-  if (b.dataset.armed) { held = false; fn(); return; }
-  held = true;
-  b.dataset.armed = '1';
-  b.textContent = words;
-  setTimeout(() => { if (b.isConnected && held) { held = false; render(); } }, 3000);
+// Anything else you press puts them back to normal.
+let armed = ''; // the one waiting for its second tap
+let armedTimer = 0;
+function disarm() {
+  armed = '';
+  clearTimeout(armedTimer);
+}
+function twice(what, second, fn) {
+  if (second) { fn(); return; }
+  armed = what;
+  armedTimer = setTimeout(() => { disarm(); redraw(); }, 3000);
+  render();
 }
 $('foot').addEventListener('click', e => {
   const b = e.target.closest('[data-do],[data-stop]');
   if (!b) return;
+  const second = !!armed && armed === b.dataset.do;
+  if (armed) { disarm(); render(); }
   if (b.dataset.stop) { showStop(+b.dataset.stop); return; }
   ({
     start, library: openLibrary, pocket: openPocket,
     close: () => show(null), save: () => saveMap(route), share: () => share(route),
     more: () => { more = !more; render(); },
-    remove: () => twice(b, 'Tap again to delete', () => remove(route).catch(failed('Could not delete that.'))),
-    finish: () => twice(b, 'Tap again', () => finish().catch(failed('Could not save your walk.'))),
+    remove: () => twice('remove', second, () => remove(route).catch(failed('Could not delete that.'))),
+    finish: () => twice('finish', second, () => finish().catch(failed('Could not save your walk.'))),
   })[b.dataset.do]();
 });
 
@@ -609,7 +655,9 @@ function showStop(i, arrived = false) {
   const text = arrived ? (w.desc || '').replace(/^Get here:.*$/m, '').trim() : w.desc; // no directions to where you already are
   card(`<div class="row"><h2 class="grow">${safe(stopName(w).join(' · '))}</h2>${shut}</div>${text ? `<div class="body">${safe(text)}</div>` : ''}`);
 }
+let taps = 0;
 map.on('click', async e => {
+  const tap = ++taps;
   const near = [[e.point.x - 14, e.point.y - 14], [e.point.x + 14, e.point.y + 14]];
   const hit = map.getLayer('stops') && map.queryRenderedFeatures(near, { layers: ['stops'] })[0];
   if (hit) { showStop(hit.properties.i); return; }
@@ -619,6 +667,7 @@ map.on('click', async e => {
   const at = onMe ? pos : p;
   const ref = geo.gridRef(at) || `${at.lat.toFixed(5)}, ${at.lon.toFixed(5)}`;
   const h = await ground(at);
+  if (tap !== taps || !$('card').hidden) return; // something newer is on show
   const facts = [h == null ? '' : `${Math.round(h)} m high`, onMe ? `you are here, give or take ${Math.round(pos.acc)} m` : pos ? `${km(geo.dist(pos, p))} ${geo.compass(geo.bearing(pos, p))} of you` : ''];
   if (!onMe) scrub.setLngLat([p.lon, p.lat]).addTo(map);
   card(`<div class="row"><span class="grow ref">${ref}</span>${shut}</div><p class="facts">${facts.filter(Boolean).join(' · ')}</p>`);
@@ -675,8 +724,10 @@ function drawPocket() {
 // ---- Start up ------------------------------------------------------------
 async function boot() {
   setFollow('off');
-  render();
+  const left = await store.getState('going');
   await refresh();
+  if (left) { resume(left); return; }
+  render();
   if (!items.length && !(await store.getState('welcomed'))) {
     const xml = await (await fetch('routes/duxford-village-walk.gpx')).text();
     await store.putRoute({ ...geo.parseGpx(xml)[0], id: 'duxford', kind: 'route', made: Date.now() });
@@ -684,25 +735,22 @@ async function boot() {
     await refresh();
     show('duxford');
   }
-  const left = await store.getState('going');
-  if (left) {
-    if (left.id) await show(left.id, false);
-    going = left;
-    setData('track', left.pts.length > 1 ? lineOf(left.pts) : empty);
-    drawStops();
-    startWatch();
-    setFollow('north');
-    keepAwake();
-    render();
-    addEventListener('pointerdown', primeSound, { once: true });
-  } else {
-    const ok = await navigator.permissions?.query({ name: 'geolocation' }).catch(() => null);
-    if (ok?.state === 'granted') startWatch();
-  }
+  const ok = await navigator.permissions?.query({ name: 'geolocation' }).catch(() => null);
+  if (ok?.state === 'granted') startWatch();
 }
-setInterval(() => { if (going && !document.hidden) render(); }, 30000);
+// Back into a walk that was going when the app closed.
+function resume(left) {
+  going = left;
+  show(left.id, false);
+  setData('track', lineOf(left.pts));
+  startWatch();
+  setFollow('north');
+  keepAwake();
+  addEventListener('pointerdown', primeSound, { once: true });
+}
+setInterval(() => { if (going && !document.hidden) redraw(); }, 30000);
 addEventListener('resize', footSize);
-boot().catch(failed('Waymark could not start.'));
+boot().catch(e => { render(); failed('Waymark could not start.')(e); });
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e => console.warn('Will not open without signal', e));
 window.waymark = { map, state: () => ({ route, going, pos, follow, items }) };
