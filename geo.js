@@ -105,8 +105,8 @@ export function measure({ pts, wpts = [] }) {
     Math.min(b[0], p.lon), Math.min(b[1], p.lat), Math.max(b[2], p.lon), Math.max(b[3], p.lat),
   ], [180, 90, -180, -90]);
   const line = { pts, s, length: s[s.length - 1], up, down, box };
-  // Put the waypoints in walking order. A place the route passes twice takes
-  // the first pass that comes after the waypoint before it.
+  // How far along each waypoint is. A place the route passes twice takes the
+  // first pass that comes after the waypoint before it in the file.
   let from = 0;
   line.stops = wpts.map(w => {
     const near = passes(line, w, 25);

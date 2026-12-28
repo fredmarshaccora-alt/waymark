@@ -27,16 +27,26 @@ async function run(store, mode, fn) {
 }
 export const listRoutes = async () => (await run('routes', 'readonly', s => s.getAll())).sort((a, b) => b.made - a.made);
 export const putRoute = r => run('routes', 'readwrite', s => s.put(r));
+// Changes a route in one step, and only if it is still there: a deleted route stays deleted.
+export const amendRoute = (id, change) => run('routes', 'readwrite', s => {
+  const r = s.get(id);
+  r.onsuccess = () => { if (r.result) s.put({ ...r.result, ...change }); };
+  return r;
+});
 export const dropRoute = id => run('routes', 'readwrite', s => s.delete(id));
 export const getState = k => run('state', 'readonly', s => s.get(k));
-export const setState = (k, v) => run('state', 'readwrite', s => s.put(v, k));
+export const setState = (k, v) => run('state', 'readwrite', s => {
+  const r = s.put(v, k);
+  s.transaction.commit?.(); // so it is kept even if the app is closed this instant
+  return r;
+});
 
 // ---- Map tiles -----------------------------------------------------------
 // Tiles are kept under plain names ("map/14/8199/5410") so a saved area still
 // works after the map provider issues a new weekly version with new addresses.
 
-const SAVED = 'tiles-saved';
-const SEEN = 'tiles-seen';
+const SAVED = 'waymark-tiles-saved';
+const SEEN = 'waymark-tiles-seen';
 const SEEN_MAX = 1500;
 const DEM = 'https://tiles.mapterhorn.com/{k}.webp';
 const TILEJSON = 'https://tiles.openfreemap.org/planet';
@@ -88,7 +98,15 @@ export const tilesForRoute = pts => tilesAlong(pts, 1000, ZOOMS);
 const MAX_TILES = 2900;
 const MAX_BYTES = 47e6;
 
-export async function saveTiles(keys, onProgress) {
+// Saving and dropping take turns, so neither works from a list the other is changing.
+let turn = Promise.resolve();
+const inTurn = fn => {
+  const mine = turn.then(fn);
+  turn = mine.catch(() => {}); // whoever asked hears about it; the next in line carries on
+  return mine;
+};
+
+export const saveTiles = (keys, onProgress, signal) => inTurn(async () => {
   const cache = await caches.open(SAVED);
   const have = new Set((await cache.keys()).map(r => new URL(r.url).pathname));
   const jobs = keys.flatMap(k => ['map', 'dem'].map(kind => ({ kind, k, name: nameOf(kind, k) })))
@@ -98,15 +116,17 @@ export async function saveTiles(keys, onProgress) {
   let mapTiles = 0;
   let mapBytes = 0;
   let failed = 0;
+  let saved = 0;
   let next = 0;
   async function worker() {
-    while (next < jobs.length && mapTiles < MAX_TILES && mapBytes < MAX_BYTES) {
+    while (!signal.aborted && next < jobs.length && mapTiles < MAX_TILES && mapBytes < MAX_BYTES) {
       const j = jobs[next++];
       try {
-        const res = await tile(j.kind, j.k);
+        const res = await tile(j.kind, j.k, signal);
         const body = await res.blob();
         if (j.kind === 'map') { mapTiles++; mapBytes += body.size; }
         await cache.put(j.name, new Response(body, { headers: { 'Content-Type': body.type } }));
+        saved++;
       } catch (e) {
         // Where there is no height data (open sea) the server answers 404. That is not a gap.
         if (e.status !== 404) failed++;
@@ -116,12 +136,12 @@ export async function saveTiles(keys, onProgress) {
   }
   await Promise.all([worker(), worker(), worker(), worker()]);
   navigator.storage?.persist?.();
-  return { left: total - done + failed, failed };
-}
+  return { left: total - done + failed, failed, saved };
+});
 
 // Saved tiles that no other saved route needs.
-export async function dropTiles(keys, keepLists) {
+export const dropTiles = (keys, keepLists) => inTurn(async () => {
   const keep = new Set(keepLists.flat());
   const cache = await caches.open(SAVED);
   await Promise.all(keys.filter(k => !keep.has(k)).flatMap(k => ['map', 'dem'].map(kind => cache.delete(nameOf(kind, k)))));
-}
+});
