@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Waymark</title>
+<meta name="description" content="Walking map: follow a GPX route, record your track, and keep the map for when there is no signal.">
+<meta name="theme-color" content="#ffffff">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Waymark">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/192.png">
+<link rel="apple-touch-icon" href="icons/180.png">
+<link rel="stylesheet" href="vendor/maplibre-gl.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="map"></div>
+<section id="card" aria-live="polite" hidden></section>
+<div id="toast" role="status" hidden></div>
+<div id="foot">
+  <button id="me" class="round" aria-label="Show where I am"></button>
+  <section id="sheet"></section>
+</div>
+<section id="library" aria-label="Routes" hidden></section>
+<div id="pocket" hidden></div>
+<input id="file" type="file" hidden>
+<script src="vendor/maplibre-gl.js"></script>
+<script src="vendor/maplibre-contour.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
