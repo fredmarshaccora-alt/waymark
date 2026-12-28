@@ -2,9 +2,8 @@
 import os
 import threading
 
-import pytest
-
 import common
+import pytest
 import serve
 
 

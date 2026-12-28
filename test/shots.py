@@ -2,10 +2,9 @@
 import io
 import pathlib
 
-from PIL import Image
-
 import common
 from common import go
+from PIL import Image
 
 shots = []
 

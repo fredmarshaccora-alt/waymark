@@ -1,5 +1,17 @@
 """Saving the map: with no signal, when the server fails, at the provider's limit, and when the route is deleted."""
-from common import HEIGHTS, MAPS, Hold, forget_seen, go, open_file, phone, ridge, saved_tiles, sheet, stored
+from common import (
+    HEIGHTS,
+    MAPS,
+    Hold,
+    forget_seen,
+    go,
+    open_file,
+    phone,
+    ridge,
+    saved_tiles,
+    sheet,
+    stored,
+)
 
 
 def test_saved_map_draws_with_no_signal():
@@ -101,7 +113,7 @@ def test_deleting_a_route_while_its_heights_are_filled_in(tmp_path):
 
 
 def test_deleting_one_route_keeps_the_map_another_needs(tmp_path):
-    with phone() as (ctx, page):
+    with phone() as (_, page):
         page.click("text=Save map")
         page.wait_for_selector("text=map saved", timeout=30000)
         first = saved_tiles(page)

@@ -17,7 +17,7 @@ for p in files:
 names = ["./", *(p.relative_to(SITE).as_posix() for p in files)]
 sw = SITE / "sw.js"
 text = sw.read_text(encoding="utf-8")
-text = re.sub(r"^const VERSION = .*$", lambda _: f"const VERSION = '{digest.hexdigest()[:12]}';", text, flags=re.M)
-text = re.sub(r"^const FILES = .*$", lambda _: f"const FILES = {json.dumps(names)};", text, flags=re.M)
+text = re.sub(r"^const VERSION = .*$", lambda _: f"const VERSION = '{digest.hexdigest()[:12]}';", text, flags=re.MULTILINE)
+text = re.sub(r"^const FILES = .*$", lambda _: f"const FILES = {json.dumps(names)};", text, flags=re.MULTILINE)
 sw.write_text(text, encoding="utf-8", newline="\n")
 print(f"{len(names)} files, version {digest.hexdigest()[:12]}")
