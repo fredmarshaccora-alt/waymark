@@ -34,6 +34,30 @@ def test_gpx_comes_back_the_same(js):
     assert [(w["name"], w["desc"]) for w in after["wpts"]] == [(w["name"], w["desc"]) for w in before["wpts"]]
 
 
+
+DRAWN = """
+const src = 'data:image/png;base64,iVBORw0KGgo=';
+const file = (corners, picture) => `<gpx xmlns="http://www.topografix.com/GPX/1/1"><metadata><name>Garden &amp; lake</name></metadata>
+<extensions><picture xmlns="urn:waymark:picture" corners="${corners}">${picture}</picture></extensions></gpx>`;
+"""
+FOUR = "0.1,52.2 0.2,52.2 0.2,52.1 0.1,52.1"
+
+
+def test_a_drawn_map_is_read_from_its_file(js):
+    got, src, none = js(DRAWN + "return [g.parseDrawn(file(arg, src)), src, g.parseDrawn(g.toGpx(r))]", FOUR)
+    assert got == {"name": "Garden & lake", "src": src, "corners": [[0.1, 52.2], [0.2, 52.2], [0.2, 52.1], [0.1, 52.1]]}
+    assert none is None
+
+
+@pytest.mark.parametrize(("corners", "picture"), [
+    (FOUR, "https://example.com/a.png"), (FOUR, "data:image/svg+xml;base64,AAAA"),
+    (FOUR[9:], "data:image/png;base64,iVBORw0KGgo="), (FOUR.replace("52.2", "x", 1), "data:image/png;base64,iVBORw0KGgo="),
+])
+def test_a_damaged_drawn_map_is_refused(js, corners, picture):
+    said = js(DRAWN + "try { g.parseDrawn(file(...arg)); return 'taken'; } catch (e) { return e.message; }", [corners, picture])
+    assert said == "The drawn map in that file is damaged."
+
+
 WALK = """
 const walk = (line, wander, seed) => {
   const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647 - 0.5;

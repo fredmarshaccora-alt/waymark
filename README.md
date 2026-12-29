@@ -2,6 +2,7 @@
 
 A walking map for the phone. Open a GPX route, follow it, record a walk, and save the map for when there is no signal.
 Three extra layers switch on over the map: rights of way, buried archaeology and bare ground.
+A drawn map, such as a garden's visitor map, can be added as a layer too: open a GPX file that carries the picture and where its corners sit on the ground (`parseDrawn` in `site/geo.js`).
 Plain files in `site/`, no build step, no account. Routes and recorded walks stay on the phone.
 
 - After any change in `site/`: `python tools/stamp.py`, or phones keep the old version.

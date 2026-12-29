@@ -443,14 +443,33 @@ $('file').onchange = async e => {
   e.target.value = '';
   if (!f) return;
   try {
-    const found = geo.parseGpx(await f.text(), f.name.replace(/\.gpx$/i, ''));
+    const xml = await f.text();
+    const name = f.name.replace(/\.gpx$/i, '');
     const made = Date.now();
+    const drawn = geo.parseDrawn(xml, name);
+    if (drawn) { await addDrawn({ id: `drawn-${made}`, ...drawn }); return; } // a layer only, whatever else is in the file
+    const found = geo.parseGpx(xml, name);
     for (const [i, r] of found.entries()) await store.putRoute({ ...r, id: `r${made + i}`, kind: 'route', made: made + i });
     await refresh();
     closeLibrary();
     show(`r${made}`);
   } catch (err) { failed('Could not open that file.')(err); }
 };
+
+// A drawn map becomes one of the map layers. A newer copy takes the place of the one with the same name.
+const drawnMaps = async () => (await store.getState('drawn')) || [];
+async function addDrawn(drawn) {
+  closeCard();
+  $('toast').hidden = true;
+  const all = [...(await drawnMaps()).filter(d => d.name !== drawn.name), drawn];
+  await store.setState('drawn', all);
+  await loaded;
+  layers.setDrawn(all);
+  if (!layers.isOn(drawn.id)) layers.flip(drawn.id);
+  closeLibrary();
+  const [lons, lats] = [0, 1].map(k => drawn.corners.map(c => c[k]));
+  fit([Math.min(...lons), Math.min(...lats), Math.max(...lons), Math.max(...lats)]);
+}
 
 async function saveMap(item) {
   if (saving) return;
@@ -737,6 +756,7 @@ function drawPocket() {
 // ---- Start up ------------------------------------------------------------
 async function boot() {
   setFollow('off');
+  drawnMaps().then(all => loaded.then(() => layers.setDrawn(all))).catch(failed('Could not show the drawn maps.'));
   const left = await store.getState('going');
   await refresh();
   if (left) { resume(left); return; }

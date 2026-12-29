@@ -48,10 +48,19 @@ const point = el => {
   return { lat, lon, ele: Number.isFinite(e) ? e : null, t: Number.isFinite(t) ? t : null };
 };
 
-export function parseGpx(xml, fallbackName = 'Route') {
+function gpxRoot(xml) {
   const doc = new DOMParser().parseFromString(xml, 'application/xml');
   const root = doc.documentElement;
   if (doc.querySelector('parsererror') || root.localName !== 'gpx') throw new Error('That is not a GPX file.');
+  return root;
+}
+const nameIn = root => {
+  const meta = [...root.children].find(n => n.localName === 'metadata');
+  return meta ? text(meta, 'name') : '';
+};
+
+export function parseGpx(xml, fallbackName = 'Route') {
+  const root = gpxRoot(xml);
   const all = tag => [...root.getElementsByTagNameNS('*', tag)];
   const lines = all('trk').map(k => ({
     name: text(k, 'name'),
@@ -65,12 +74,11 @@ export function parseGpx(xml, fallbackName = 'Route') {
   }
   const good = lines.filter(l => l.pts.length > 1);
   if (!good.length) throw new Error('That GPX file has no route or track in it.');
-  const meta = [...root.children].find(n => n.localName === 'metadata');
   const wpts = [...root.children].filter(n => n.localName === 'wpt').map(el => {
     const p = point(el);
     return p && { ...p, name: text(el, 'name') || 'Waypoint', desc: text(el, 'desc') || text(el, 'cmt') };
   }).filter(Boolean);
-  const name = (meta && text(meta, 'name')) || good[0].name || fallbackName;
+  const name = nameIn(root) || good[0].name || fallbackName;
   return good.map((l, i) => ({
     name: good.length > 1 ? (l.name || `${name} ${i + 1}`) : name,
     pts: l.pts,
@@ -78,7 +86,20 @@ export function parseGpx(xml, fallbackName = 'Route') {
   }));
 }
 
-const esc = s => String(s).replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' })[c]);
+// A drawn map, such as a garden's visitor map, with where its four corners sit on the ground: top left, top right,
+// bottom right, bottom left, each "lon,lat". Null when the file has none. Only a picture held in the file, never a web address.
+export function parseDrawn(xml, fallbackName = 'Drawn map') {
+  const root = gpxRoot(xml);
+  const el = root.getElementsByTagNameNS('urn:waymark:picture', 'picture')[0];
+  if (!el) return null;
+  const src = el.textContent.trim();
+  const corners = (el.getAttribute('corners') || '').trim().split(/\s+/).map(c => c.split(',').map(Number));
+  const placed = corners.length === 4 && corners.every(c => c.length === 2 && Math.abs(c[0]) <= 180 && Math.abs(c[1]) <= 85);
+  if (!placed || !/^data:image\/(png|jpeg|webp);base64,/.test(src)) throw new Error('The drawn map in that file is damaged.');
+  return { name: nameIn(root) || fallbackName, src, corners };
+}
+
+export const esc = s => String(s).replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' })[c]);
 
 export function toGpx({ name, pts, wpts = [] }) {
   const at = p => `lat="${p.lat.toFixed(6)}" lon="${p.lon.toFixed(6)}"`;

@@ -1,10 +1,11 @@
 """The three extra layers: switching them, what a tap says, no signal, and a server that fails."""
+import base64
 import io
 import json
 import re
 
 import pytest
-from common import Hold, go, phone, sheet
+from common import Hold, go, open_file, phone, sheet, stored
 from PIL import Image, ImageChops
 
 DIGS = re.compile(r"https://services-eu1\.arcgis\.com/.*")
@@ -282,14 +283,146 @@ def test_the_layers_can_be_changed_on_a_walk():
 
 
 @pytest.mark.parametrize("size", [(320, 568), (844, 390), (1280, 800)])
-def test_the_switches_fit(size):
+@pytest.mark.parametrize("maps", [0, 1, 5])
+def test_the_switches_fit(size, maps, tmp_path):
     with phone(size=size) as (_, page):
+        for i in range(maps):
+            add_garden(page, garden(tmp_path, name=f"Garden {i}"))
+        if maps:
+            page.click("[data-do=library]")
+            page.click("#library >> text=Duxford")
         page.click("[data-do=start]")
         switch(page)
         assert not page.evaluate("document.documentElement.scrollWidth > innerWidth")
-        for name in ("ways", "digs", "ground"):
-            b = page.locator(f"[data-layer={name}]").bounding_box()
+        rows = page.locator("[role=switch]")
+        assert rows.count() == 3 + maps
+        for i in range(rows.count()):
+            rows.nth(i).scroll_into_view_if_needed()
+            b = rows.nth(i).bounding_box()
             assert b["height"] >= 44
+            assert b["y"] >= 0
             assert b["y"] + b["height"] <= size[1]
-            hit = page.evaluate("([x, y]) => !!document.elementFromPoint(x, y).closest('[role=switch]')", [b["x"] + b["width"] - 20, b["y"] + b["height"] / 2])
-            assert hit, "nothing lies over it"
+            for x in (b["x"] + 10, b["x"] + b["width"] / 2, b["x"] + b["width"] - 20):
+                assert rows.nth(i).evaluate("(row, [x, y]) => row.contains(document.elementFromPoint(x, y))", [x, b["y"] + b["height"] / 2]), "nothing lies over it"
+
+
+PINK, GREEN = (255, 0, 200), (0, 200, 0)
+
+
+def garden(folder, colour=PINK, line="", name="Garden &lt;b&gt;map&lt;/b&gt;"):
+    """A plain square of one colour as the visitor map of a garden."""
+    lat, lon = HARSTON
+    square = io.BytesIO()
+    Image.new("RGB", (8, 8), colour).save(square, "PNG")
+    corners = " ".join(f"{lon + x},{lat + y}" for x, y in [(-0.004, 0.002), (0.004, 0.002), (0.004, -0.002), (-0.004, -0.002)])
+    f = folder / "garden.gpx"
+    f.write_text(f'''<gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1"><metadata><name>{name}</name></metadata>{line}
+<extensions><picture xmlns="urn:waymark:picture" corners="{corners}">data:image/png;base64,{base64.b64encode(square.getvalue()).decode()}</picture></extensions></gpx>''', encoding="utf-8")
+    return str(f)
+
+
+def add_garden(page, path):
+    """Open a drawn map with whatever card is up left as it is."""
+    if page.is_visible("#sheet [aria-label=Close]"):
+        page.click("#sheet [aria-label=Close]")
+    page.click("[data-do=library]")
+    page.set_input_files("#file", path)
+    page.wait_for_selector("#library", state="hidden")
+
+
+def shows(page, colour=PINK):
+    """Whether the garden is that colour, a little off its middle, with no card over it."""
+    if page.is_visible("#card"):
+        page.click("#card [aria-label=Close]")
+    page.wait_for_timeout(1000)
+    x, y = page.evaluate("([lat, lon]) => { const p = waymark.map.project([lon + 0.0005, lat + 0.001]); return [p.x, p.y]; }", list(HARSTON))
+    assert page.evaluate("([x, y]) => document.elementFromPoint(x, y).tagName", [x, y]) == "CANVAS"
+    seen = Image.open(io.BytesIO(page.screenshot())).convert("RGB").getpixel((int(x), int(y)))
+    return all(abs(a - b) < 30 for a, b in zip(seen, colour, strict=True))
+
+
+def drawn_switches(page):
+    if page.is_hidden("[role=switch]"):
+        page.click("[aria-label='Map layers']")
+    return [(b.inner_text().strip(), b.get_attribute("aria-checked")) for b in page.query_selector_all("[data-layer^=drawn-]")]
+
+
+def again(page):
+    page.reload()
+    page.wait_for_function("window.waymark && waymark.map.loaded()")
+
+
+def test_a_drawn_map_is_a_layer_with_no_route(tmp_path):
+    with phone(start=HARSTON) as (_, page):
+        before = len(stored(page))
+        open_file(page, garden(tmp_path))
+        page.wait_for_selector("#library", state="hidden")
+        assert shows(page)
+        assert page.evaluate("waymark.state().route") is None
+        assert len(stored(page)) == before
+        assert drawn_switches(page) == [("Garden <b>map</b>", "true")]
+        page.click("[data-layer^=drawn-]")
+        assert drawn_switches(page) == [("Garden <b>map</b>", "false")]
+        assert not shows(page)
+        again(page)
+        assert not shows(page), "it stays off"
+        drawn_switches(page)
+        page.click("[data-layer^=drawn-]")
+        assert shows(page)
+        again(page)
+        assert shows(page), "it stays on"
+        assert page.problems == []
+
+
+@pytest.mark.parametrize("card", ["layers", "place"])
+def test_adding_a_drawn_map_clears_the_card_that_was_up(tmp_path, card):
+    with phone(start=HARSTON) as (_, page):
+        page.click("#sheet [aria-label=Close]")
+        for colour in (PINK, GREEN):
+            switch(page) if card == "layers" else middle(page)
+            add_garden(page, garden(tmp_path, colour))
+            assert page.is_hidden("#card")
+            assert page.locator(".scrub").count() == 0
+        assert len(drawn_switches(page)) == 1
+        for b in page.query_selector_all("[role=switch]"):
+            b.click()
+            b.click()
+        kept = json.loads(page.evaluate("localStorage.getItem('waymark-layers')"))
+        assert kept == [page.get_attribute("[data-layer^=drawn-]", "data-layer")]
+        assert page.problems == []
+
+
+def test_an_open_layers_card_keeps_up_with_the_drawn_maps(tmp_path):
+    with phone(start=HARSTON) as (_, page):
+        switch(page)
+        page.evaluate("""async () => {
+            const layers = await import('./layers.js');
+            const map = id => ({ id, name: id, src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', corners: [[0, 52.1], [0.1, 52.1], [0.1, 52], [0, 52]] });
+            layers.setDrawn([map('drawn-1'), map('drawn-2')]);
+            layers.setDrawn([map('drawn-2'), map('drawn-3')]);
+            layers.flip('drawn-1');
+        }""")
+        assert [name for name, _ in drawn_switches(page)] == ["drawn-2", "drawn-3"]
+        assert "drawn-1" not in page.evaluate("localStorage.getItem('waymark-layers') || ''")
+        page.click("[data-layer=drawn-3]")
+        assert [state for _, state in drawn_switches(page)] == ["false", "true"]
+        assert page.problems == []
+
+
+def test_a_newer_drawn_map_takes_the_place_of_the_old_one(tmp_path):
+    line = "<trk><trkseg>" + "".join(f'<trkpt lat="{HARSTON[0]}" lon="{HARSTON[1] + i * 0.001}"/>' for i in range(3)) + "</trkseg></trk>"
+    with phone(start=HARSTON) as (_, page):
+        before = len(stored(page))
+        open_file(page, garden(tmp_path))
+        page.wait_for_selector("#library", state="hidden")
+        assert shows(page)
+        page.click("[data-do=library]")
+        page.set_input_files("#file", garden(tmp_path, GREEN, line))
+        page.wait_for_selector("#library", state="hidden")
+        assert shows(page, GREEN)
+        assert len(drawn_switches(page)) == 1
+        assert len(stored(page)) == before, "a line in the same file is left out"
+        assert page.evaluate("localStorage.getItem('waymark-layers')").count("drawn-") == 1
+        again(page)
+        assert shows(page, GREEN)
+        assert page.problems == []
