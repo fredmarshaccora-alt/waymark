@@ -1,4 +1,6 @@
-// Extra layers to switch on over the map: rights of way, buried archaeology and bare ground.
+// Extra layers to switch on over the map: rights of way, buried archaeology and bare ground,
+// and any drawn maps, such as a garden's visitor map, opened from a file.
+import { esc } from './geo.js';
 import { kept } from './store.js';
 
 const HOST = 'https://environment.data.gov.uk/spatialdata/lidar-composite-digital-terrain-model-dtm-1m/wms';
@@ -13,7 +15,7 @@ const LAYERS = {
   digs: { name: 'Buried archaeology', parts: ['dig-fill', 'dig-line'] },
   ground: { name: 'Bare ground', parts: ['ground'] },
 };
-const on = new Set(JSON.parse(localStorage.getItem('waymark-layers') || '[]').filter(id => LAYERS[id]));
+const on = new Set(JSON.parse(localStorage.getItem('waymark-layers') || '[]').filter(id => LAYERS[id] || id.startsWith('drawn-')));
 const missing = { ways: new Set(), digs: new Set(), ground: new Set() }; // asked for and did not come
 const told = new Set(); // layers whose trouble has been announced
 
@@ -56,7 +58,7 @@ export function addLayers(onMap, toast) {
 
   map.on('moveend', loadDigs);
   map.on('idle', paint);
-  for (const id of on) show(id);
+  for (const id of on) if (LAYERS[id]) show(id);
 }
 
 function show(id) {
@@ -64,13 +66,42 @@ function show(id) {
   if (id === 'digs') loadDigs();
   if (id === 'ways' && on.has(id)) loadWays();
 }
+export const isOn = id => on.has(id);
+const keepOn = () => localStorage.setItem('waymark-layers', JSON.stringify([...on]));
 export function flip(id) {
+  if (!LAYERS[id]) return; // a drawn map that has just been replaced
   if (!on.delete(id)) on.add(id);
-  localStorage.setItem('waymark-layers', JSON.stringify([...on]));
+  keepOn();
   missing[id].clear();
   told.delete(id);
   if (map) show(id); // before the map is up, it is shown when the map arrives
   paint();
+}
+
+// ---- Drawn maps: pictures with their corners fixed to the ground ----------
+// They lie over the plain map and under the route, the places and the walker. Call it once the map is up.
+export function setDrawn(all) {
+  for (const id of Object.keys(LAYERS)) {
+    if (!id.startsWith('drawn-') || all.some(d => d.id === id)) continue;
+    map.removeLayer(id);
+    map.removeSource(id);
+    delete LAYERS[id];
+    on.delete(id);
+    keepOn();
+  }
+  for (const { id, name, src, corners } of all) {
+    if (LAYERS[id]) continue;
+    LAYERS[id] = { name, parts: [id] };
+    missing[id] = new Set();
+    NOTES[id] = () => '';
+    map.addSource(id, { type: 'image', url: src, coordinates: corners });
+    map.addLayer({ id, type: 'raster', source: id, layout: { visibility: 'none' }, paint: { 'raster-fade-duration': 0 } }, 'near');
+    show(id);
+  }
+  const open = document.querySelector('#card:not([hidden]) [data-layer]')?.parentElement;
+  if (!open) return;
+  for (const b of open.querySelectorAll('[data-layer]')) b.remove();
+  open.insertAdjacentHTML('beforeend', switches());
 }
 
 // ---- What did not come ---------------------------------------------------
@@ -213,7 +244,7 @@ const NOTES = {
 };
 const note = id => (on.has(id) && missing[id].size ? 'Some of it did not load. Trying again.' : NOTES[id]());
 export const switches = () => Object.entries(LAYERS).map(([id, { name }]) => `<button class="switch" role="switch" aria-checked="${on.has(id)}" data-layer="${id}">
-  <span class="grow"><b>${name}</b><span class="facts">${note(id)}</span></span><i></i></button>`).join('');
+  <span class="grow"><b>${esc(name)}</b><span class="facts">${note(id)}</span></span><i></i></button>`).join('');
 function paint() {
   for (const b of document.querySelectorAll('[data-layer]')) {
     b.setAttribute('aria-checked', on.has(b.dataset.layer));

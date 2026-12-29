@@ -44,6 +44,7 @@ p { margin: 0; }
 .scale { color: var(--soft); font-size: 13px; font-variant-numeric: tabular-nums; }
 
 #card, #toast { position: fixed; left: 12px; right: 12px; top: calc(12px + var(--safe-t)); max-width: 520px; margin: 0 auto; background: var(--paper); border-radius: 14px; box-shadow: 0 1px 10px rgba(0,0,0,.25); padding: 12px var(--pad); }
+#card { z-index: 4; max-height: calc(100dvh - 24px - var(--safe-t) - var(--safe-b)); overflow-y: auto; } /* over the bottom sheet, and scrolls when there are many layers */
 #card .body { max-height: 18vh; overflow: auto; white-space: pre-line; margin-top: 4px; }
 #card .ref { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .found { margin-top: 10px; }
